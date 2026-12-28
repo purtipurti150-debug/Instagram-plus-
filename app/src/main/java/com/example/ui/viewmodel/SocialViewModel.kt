@@ -14,6 +14,7 @@ import com.example.data.PostComment
 import com.example.data.PostMedia
 import com.example.data.PostType
 import com.example.data.ReportTargetType
+import com.example.data.SocialDataSource
 import com.example.data.SocialRepository
 import com.example.data.Story
 import com.example.data.UiState
@@ -41,7 +42,8 @@ import kotlinx.coroutines.launch
 
 class SocialViewModel(
     val currentUserId: String,
-    private val repository: SocialRepository
+    private val repository: SocialDataSource,
+    val isLocalMode: Boolean = false
 ) : ViewModel() {
 
     private val _events = MutableSharedFlow<String>(extraBufferCapacity = 10)
@@ -165,26 +167,29 @@ class SocialViewModel(
     val ownProfileFallback: StateFlow<UserProfile?> = _ownProfileReady.asStateFlow()
 
     init {
-        viewModelScope.launch {
-            val user = Firebase.auth.currentUser
-            if (user != null && user.uid == currentUserId) {
-                repository.ensureUserProfile(user)
-                    .onSuccess { profile -> _ownProfileReady.value = profile }
-                    .onFailure { err -> _events.tryEmit(toFriendlyHindiError(err)) }
-                repository.cleanupExpiredOwnStories()
+        if (!isLocalMode) {
+            viewModelScope.launch {
+                val user = runCatching { Firebase.auth.currentUser }.getOrNull()
+                if (user != null && user.uid == currentUserId && repository is SocialRepository) {
+                    repository.ensureUserProfile(user)
+                        .onSuccess { profile -> _ownProfileReady.value = profile }
+                        .onFailure { err -> _events.tryEmit(toFriendlyHindiError(err)) }
+                    repository.cleanupExpiredOwnStories()
+                }
             }
         }
     }
 
     fun currentUserProfile(users: List<UserProfile>): UserProfile {
+        val firebaseUser = if (!isLocalMode) runCatching { Firebase.auth.currentUser }.getOrNull() else null
         return users.firstOrNull { it.userId == currentUserId }
             ?: _ownProfileReady.value
             ?: UserProfile(
                 id = currentUserId,
                 userId = currentUserId,
                 username = "user_${currentUserId.take(6).lowercase()}",
-                displayName = Firebase.auth.currentUser?.displayName ?: "सदस्य",
-                photoUrl = Firebase.auth.currentUser?.photoUrl?.toString()
+                displayName = firebaseUser?.displayName ?: "मेरा छविग्राम",
+                photoUrl = firebaseUser?.photoUrl?.toString()
             )
     }
 

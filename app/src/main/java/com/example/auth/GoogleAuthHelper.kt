@@ -46,7 +46,8 @@ fun attemptAutoSignIn(
     onUnauthenticated: () -> Unit,
     scope: CoroutineScope
 ) {
-    if (Firebase.auth.currentUser != null) {
+    val alreadySignedIn = runCatching { Firebase.auth.currentUser != null }.getOrDefault(false)
+    if (alreadySignedIn) {
         onAuthSuccess()
         return
     }
@@ -140,7 +141,7 @@ fun performSignOut(
             } catch (e: Exception) {
                 Log.w("Auth", "Failed to clear credential state: ${e.message}")
             } finally {
-                Firebase.auth.signOut()
+                runCatching { Firebase.auth.signOut() }
                 onSignOutComplete()
             }
         }

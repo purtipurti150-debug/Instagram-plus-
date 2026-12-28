@@ -54,6 +54,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.auth.performSignOut
+import com.example.data.LocalSocialRepository
 import com.example.data.Post
 import com.example.data.ReportTargetType
 import com.example.data.SocialRepository
@@ -96,19 +97,26 @@ fun MainAppShell(
     themeMode: ThemeMode,
     isDarkTheme: Boolean,
     onThemeModeChange: (ThemeMode) -> Unit,
-    onSignOutComplete: () -> Unit
+    onSignOutComplete: () -> Unit,
+    isLocalMode: Boolean = false
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
     val viewModel: SocialViewModel = viewModel(
-        key = currentUserId,
+        key = "${currentUserId}_$isLocalMode",
         factory = viewModelFactory {
             initializer {
+                val repo = if (isLocalMode) {
+                    LocalSocialRepository(context.applicationContext, currentUserId)
+                } else {
+                    SocialRepository(context.applicationContext)
+                }
                 SocialViewModel(
                     currentUserId = currentUserId,
-                    repository = SocialRepository(context.applicationContext)
+                    repository = repo,
+                    isLocalMode = isLocalMode
                 )
             }
         }
@@ -457,11 +465,15 @@ fun MainAppShell(
                                     },
                                     onThemeModeChange = onThemeModeChange,
                                     onSignOut = {
-                                        performSignOut(
-                                            credentialManager = credentialManager,
-                                            scope = scope,
-                                            onSignOutComplete = onSignOutComplete
-                                        )
+                                        if (isLocalMode) {
+                                            onSignOutComplete()
+                                        } else {
+                                            performSignOut(
+                                                credentialManager = credentialManager,
+                                                scope = scope,
+                                                onSignOutComplete = onSignOutComplete
+                                            )
+                                        }
                                     },
                                     modifier = contentWidthModifier
                                 )

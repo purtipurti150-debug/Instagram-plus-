@@ -62,7 +62,11 @@ import com.example.R
 import com.example.ui.theme.BrandGradientBrush
 
 @Composable
-fun AuthScreen(onAuthSuccess: () -> Unit) {
+fun AuthScreen(
+    onAuthSuccess: () -> Unit,
+    isFirebaseConfigured: Boolean = true,
+    onLocalModeContinue: () -> Unit = {}
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
@@ -71,15 +75,17 @@ fun AuthScreen(onAuthSuccess: () -> Unit) {
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var visible by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(isFirebaseConfigured) {
         visible = true
-        attemptAutoSignIn(
-            context = context,
-            credentialManager = credentialManager,
-            onAuthSuccess = onAuthSuccess,
-            onUnauthenticated = {},
-            scope = scope
-        )
+        if (isFirebaseConfigured) {
+            attemptAutoSignIn(
+                context = context,
+                credentialManager = credentialManager,
+                onAuthSuccess = onAuthSuccess,
+                onUnauthenticated = {},
+                scope = scope
+            )
+        }
     }
 
     val previewPainter = if (LocalInspectionMode.current) {
@@ -239,6 +245,10 @@ fun AuthScreen(onAuthSuccess: () -> Unit) {
 
                     Button(
                         onClick = {
+                            if (!isFirebaseConfigured) {
+                                onLocalModeContinue()
+                                return@Button
+                            }
                             errorMessage = null
                             isLoading = true
                             onGoogleSignInClicked(
@@ -280,6 +290,11 @@ fun AuthScreen(onAuthSuccess: () -> Unit) {
                                 text = "साइन इन हो रहा है...",
                                 style = MaterialTheme.typography.labelLarge
                             )
+                        } else if (!isFirebaseConfigured) {
+                            Text(
+                                text = "छविग्राम शुरू करें (लोकल मोड)",
+                                style = MaterialTheme.typography.labelLarge.copy(fontSize = 16.sp)
+                            )
                         } else {
                             Box(
                                 modifier = Modifier
@@ -306,7 +321,11 @@ fun AuthScreen(onAuthSuccess: () -> Unit) {
                     Spacer(Modifier.height(12.dp))
 
                     Text(
-                        text = "आगे बढ़कर आप सुरक्षित क्लाउड सिंक से जुड़ते हैं।",
+                        text = if (isFirebaseConfigured) {
+                            "आगे बढ़कर आप सुरक्षित क्लाउड सिंक से जुड़ते हैं।"
+                        } else {
+                            "ऑफ़लाइन लोकल मोड सक्रिय — google-services.json जुड़ने पर क्लाउड सिंक अपने-आप चालू होगा।"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = Color.White.copy(alpha = 0.65f),
                         textAlign = TextAlign.Center

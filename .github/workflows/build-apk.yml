@@ -8,6 +8,8 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -54,7 +56,7 @@ jobs:
             mkdir -p app
             printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
           else
-            echo "::warning::app/google-services.json missing — continuing APK build without Firebase config. Add GOOGLE_SERVICES_JSON secret in GitHub to enable Google Sign-In & Firestore."
+            echo "::warning::app/google-services.json missing — continuing APK build without Firebase config. App will launch in local offline mode until GOOGLE_SERVICES_JSON secret is added."
           fi
 
       - name: Setup Gradle permissions
@@ -63,8 +65,22 @@ jobs:
       - name: Build Debug APK
         run: ./gradlew assembleDebug --stacktrace
 
+      - name: Prepare APK filename
+        run: cp app/build/outputs/apk/debug/app-debug.apk chhavigram-debug.apk
+
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: chhavigram-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          path: chhavigram-debug.apk
+
+      - name: Publish direct APK download release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="latest-debug"
+          gh release delete "$TAG" --yes --cleanup-tag || true
+          gh release create "$TAG" chhavigram-debug.apk \
+            --target "${{ github.sha }}" \
+            --title "Chhavigram Debug APK (Latest)" \
+            --notes "Automatically built from commit ${{ github.sha }}. Direct .apk download below (works in local mode even without google-services.json)."

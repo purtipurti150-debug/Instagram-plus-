@@ -26,7 +26,7 @@ data class PostPageResult(
     val hasMore: Boolean
 )
 
-class SocialRepository(private val db: FirebaseFirestore) {
+class SocialRepository(private val db: FirebaseFirestore) : SocialDataSource {
     constructor(context: Context) : this(
         FirebaseFirestore.getInstance(
             context.applicationContext.getString(R.string.firestore_database_id)
@@ -102,7 +102,7 @@ class SocialRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    fun observePublicUsers(): Flow<List<UserProfile>> = flow {
+    override fun observePublicUsers(): Flow<List<UserProfile>> = flow {
         val uid = requireUserId()
         val path = "users"
         emitAll(
@@ -119,7 +119,7 @@ class SocialRepository(private val db: FirebaseFirestore) {
         )
     }
 
-    fun observePosts(pageLimit: Long = 20L): Flow<List<Post>> = flow {
+    override fun observePosts(pageLimit: Long): Flow<List<Post>> = flow {
         val uid = requireUserId()
         val path = "posts"
         emitAll(
@@ -138,9 +138,9 @@ class SocialRepository(private val db: FirebaseFirestore) {
     }
 
     // Cursor-based pagination (startAfter) with safe fallback if composite index is pending
-    suspend fun fetchPostsPage(
-        pageSize: Long = 15L,
-        afterCursor: DocumentSnapshot? = null
+    override suspend fun fetchPostsPage(
+        pageSize: Long,
+        afterCursor: DocumentSnapshot?
     ): Result<PostPageResult> {
         val path = "posts"
         return try {
@@ -180,7 +180,7 @@ class SocialRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    fun observeStories(): Flow<List<Story>> = flow {
+    override fun observeStories(): Flow<List<Story>> = flow {
         val uid = requireUserId()
         val path = "stories"
         emitAll(
@@ -200,7 +200,7 @@ class SocialRepository(private val db: FirebaseFirestore) {
         )
     }
 
-    suspend fun cleanupExpiredOwnStories(): Result<Int> {
+    override suspend fun cleanupExpiredOwnStories(): Result<Int> {
         val path = "stories"
         return try {
             val uid = requireUserId()
@@ -228,7 +228,7 @@ class SocialRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    fun observeSavedPostIds(): Flow<Set<String>> = flow {
+    override fun observeSavedPostIds(): Flow<Set<String>> = flow {
         val uid = requireUserId()
         val path = "users/$uid/saved"
         emitAll(
@@ -239,7 +239,7 @@ class SocialRepository(private val db: FirebaseFirestore) {
         )
     }
 
-    fun observeFollowingIds(): Flow<Set<String>> = flow {
+    override fun observeFollowingIds(): Flow<Set<String>> = flow {
         val uid = requireUserId()
         val path = "follows"
         emitAll(
@@ -256,7 +256,7 @@ class SocialRepository(private val db: FirebaseFirestore) {
         )
     }
 
-    fun observeFollowersIds(): Flow<Set<String>> = flow {
+    override fun observeFollowersIds(): Flow<Set<String>> = flow {
         val uid = requireUserId()
         val path = "follows"
         emitAll(
@@ -273,7 +273,7 @@ class SocialRepository(private val db: FirebaseFirestore) {
         )
     }
 
-    fun observeBlockedIds(): Flow<Set<String>> = flow {
+    override fun observeBlockedIds(): Flow<Set<String>> = flow {
         val uid = requireUserId()
         val path = "blocks"
         emitAll(
@@ -290,7 +290,7 @@ class SocialRepository(private val db: FirebaseFirestore) {
         )
     }
 
-    fun observeNotifications(): Flow<List<AppNotification>> = flow {
+    override fun observeNotifications(): Flow<List<AppNotification>> = flow {
         val uid = requireUserId()
         val path = "users/$uid/notifications"
         emitAll(
@@ -306,7 +306,7 @@ class SocialRepository(private val db: FirebaseFirestore) {
         )
     }
 
-    fun observeConversations(): Flow<List<Conversation>> = flow {
+    override fun observeConversations(): Flow<List<Conversation>> = flow {
         val uid = requireUserId()
         val path = "conversations"
         emitAll(
@@ -323,7 +323,7 @@ class SocialRepository(private val db: FirebaseFirestore) {
         )
     }
 
-    fun observeMessages(conversationId: String): Flow<List<ChatMessage>> = flow {
+    override fun observeMessages(conversationId: String): Flow<List<ChatMessage>> = flow {
         val uid = requireUserId()
         val path = "conversations/$conversationId/messages"
         emitAll(
@@ -340,7 +340,7 @@ class SocialRepository(private val db: FirebaseFirestore) {
         )
     }
 
-    fun observeComments(postId: String): Flow<List<PostComment>> = flow {
+    override fun observeComments(postId: String): Flow<List<PostComment>> = flow {
         val uid = requireUserId()
         val path = "posts/$postId/comments"
         emitAll(
@@ -357,7 +357,7 @@ class SocialRepository(private val db: FirebaseFirestore) {
         )
     }
 
-    suspend fun fetchLikedState(postId: String): Result<Boolean> {
+    override suspend fun fetchLikedState(postId: String): Result<Boolean> {
         val uid = auth.currentUser?.uid ?: return Result.success(false)
         val path = "posts/$postId/likes/$uid"
         return try {
@@ -373,7 +373,7 @@ class SocialRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun fetchMedia(mediaId: String): Result<PostMedia> {
+    override suspend fun fetchMedia(mediaId: String): Result<PostMedia> {
         val path = "post_media/$mediaId"
         return try {
             requireUserId()
@@ -391,7 +391,7 @@ class SocialRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun updateProfile(
+    override suspend fun updateProfile(
         displayName: String,
         username: String,
         bio: String,
@@ -428,7 +428,7 @@ class SocialRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun createPost(
+    override suspend fun createPost(
         profile: UserProfile,
         postType: PostType,
         compressedImage: CompressedImageResult?,
@@ -522,7 +522,7 @@ class SocialRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun editPost(
+    override suspend fun editPost(
         postId: String,
         caption: String,
         category: String,
@@ -552,7 +552,7 @@ class SocialRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun deletePost(post: Post): Result<Unit> {
+    override suspend fun deletePost(post: Post): Result<Unit> {
         val path = "posts/${post.id}"
         return try {
             val uid = requireUserId()
@@ -579,7 +579,7 @@ class SocialRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun createStory(
+    override suspend fun createStory(
         profile: UserProfile,
         imageBase64: String?,
         imageUrl: String?,
@@ -622,7 +622,7 @@ class SocialRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun deleteStory(storyId: String): Result<Unit> {
+    override suspend fun deleteStory(storyId: String): Result<Unit> {
         val path = "stories/$storyId"
         return try {
             requireUserId()
@@ -636,7 +636,7 @@ class SocialRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun toggleLike(
+    override suspend fun toggleLike(
         post: Post,
         actor: UserProfile,
         currentlyLiked: Boolean
@@ -676,7 +676,7 @@ class SocialRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun addComment(
+    override suspend fun addComment(
         post: Post,
         profile: UserProfile,
         text: String
@@ -724,7 +724,7 @@ class SocialRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun deleteComment(postId: String, commentId: String): Result<Unit> {
+    override suspend fun deleteComment(postId: String, commentId: String): Result<Unit> {
         val path = "posts/$postId/comments/$commentId"
         return try {
             requireUserId()
@@ -743,7 +743,7 @@ class SocialRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun toggleSave(postId: String, currentlySaved: Boolean): Result<Boolean> {
+    override suspend fun toggleSave(postId: String, currentlySaved: Boolean): Result<Boolean> {
         var path = "users/saved/$postId"
         return try {
             val uid = requireUserId()
@@ -766,7 +766,7 @@ class SocialRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun toggleFollow(
+    override suspend fun toggleFollow(
         targetUserId: String,
         actor: UserProfile,
         currentlyFollowing: Boolean
@@ -828,7 +828,7 @@ class SocialRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun toggleBlock(targetUserId: String, currentlyBlocked: Boolean): Result<Boolean> {
+    override suspend fun toggleBlock(targetUserId: String, currentlyBlocked: Boolean): Result<Boolean> {
         val path = "blocks/$targetUserId"
         return try {
             val uid = requireUserId()
@@ -854,7 +854,7 @@ class SocialRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun submitReport(
+    override suspend fun submitReport(
         targetType: ReportTargetType,
         targetId: String,
         reason: String,
@@ -881,7 +881,7 @@ class SocialRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun markAllNotificationsRead(notifications: List<AppNotification>): Result<Unit> {
+    override suspend fun markAllNotificationsRead(notifications: List<AppNotification>): Result<Unit> {
         val path = "users/notifications"
         return try {
             val uid = requireUserId()
@@ -905,7 +905,7 @@ class SocialRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun sendDirectMessage(
+    override suspend fun sendDirectMessage(
         actor: UserProfile,
         otherUserId: String,
         isFollowingOther: Boolean,
@@ -982,7 +982,7 @@ class SocialRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun acceptConversationRequest(convId: String): Result<Unit> {
+    override suspend fun acceptConversationRequest(convId: String): Result<Unit> {
         val path = "conversations/$convId"
         return try {
             requireUserId()
@@ -1001,7 +1001,7 @@ class SocialRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun deleteConversation(convId: String): Result<Unit> {
+    override suspend fun deleteConversation(convId: String): Result<Unit> {
         val path = "conversations/$convId"
         return try {
             requireUserId()
