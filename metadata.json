@@ -1,0 +1,6 @@
+{
+  "name": "छविग्राम",
+  "description": "हिंदी फोटो शेयरिंग सोशल ऐप — होम फ़ीड, स्टोरीज, रील्स, एक्सप्लोर, Google लॉगिन और Firestore क्लाउड सिंक के साथ।",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
