@@ -24,6 +24,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material3.Button
@@ -90,6 +91,7 @@ fun HomeScreen(
     onDeletePost: (Post) -> Unit,
     onReportPost: (Post) -> Unit,
     onBlockUser: (String) -> Unit,
+    onOpenAiStudio: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val activeStories = (storiesState as? UiState.Success)?.data ?: emptyList()
@@ -115,6 +117,16 @@ fun HomeScreen(
                 )
             )
             Spacer(Modifier.weight(1f))
+            IconButton(
+                onClick = onOpenAiStudio,
+                modifier = Modifier.testTag("ai_studio_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AutoAwesome,
+                    contentDescription = "AI स्टूडियो (50 मॉडल्स)",
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            }
             IconButton(
                 onClick = onToggleTheme,
                 modifier = Modifier.testTag("theme_toggle_button")

@@ -6,21 +6,28 @@ import android.graphics.BitmapFactory
 import android.util.Base64
 import androidx.annotation.DrawableRes
 import com.example.R
+import com.example.ai.AiContentCardRenderer
+import com.example.ai.AiCreatorProfile
+import com.example.ai.AiModelCatalog
+import com.example.ai.GeneratedAiPostContent
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentSnapshot
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
 
 /**
  * Offline/local implementation of [SocialDataSource] used automatically when
- * google-services.json is not bundled in the APK. Keeps all interactive
- * Chhavigram flows working without blocking the user on a Firebase error screen.
+ * google-services.json is not bundled in the APK. Seeds all 50 AI creator
+ * profiles and persists AI-generated posts & reels across app restarts.
  */
 class LocalSocialRepository(
     context: Context,
@@ -28,6 +35,8 @@ class LocalSocialRepository(
 ) : SocialDataSource {
 
     private val appContext = context.applicationContext
+    private val aiPostsFile = File(appContext.filesDir, "chhavigram_ai_posts.json")
+    private val aiMediaDir = File(appContext.filesDir, "ai_media").apply { mkdirs() }
 
     private val mediaStore = mutableMapOf<String, PostMedia>()
     private val likedPostIds = MutableStateFlow<Set<String>>(emptySet())
@@ -91,10 +100,10 @@ class LocalSocialRepository(
             userId = currentUserId,
             username = "chhavigram_user",
             displayName = "मेरा छविग्राम",
-            bio = "लोकल मोड में सक्रिय · फ़ोटो, स्टोरीज और रील्स साझा करें ✨",
+            bio = "लोकल मोड में सक्रिय · 50 AI क्रिएटर्स के साथ फ़ोटो, स्टोरीज और रील्स ✨",
             avatarBase64 = brandImg,
             followersCount = 12L,
-            followingCount = 2L,
+            followingCount = 4L,
             postsCount = 1L,
             createdAt = ts(4_000),
             updatedAt = ts(20)
@@ -139,9 +148,15 @@ class LocalSocialRepository(
             updatedAt = ts(180)
         )
 
-        usersFlow = MutableStateFlow(listOf(ownProfile, aarav, meera, kabir))
-        followingIdsFlow = MutableStateFlow(setOf("user_aarav", "user_meera"))
-        followersIdsFlow = MutableStateFlow(setOf("user_aarav"))
+        val aiProfiles = AiModelCatalog.AI_CREATORS.map { creator ->
+            creator.toUserProfile(postsCount = 0L)
+        }
+
+        usersFlow = MutableStateFlow(listOf(ownProfile, aarav, meera, kabir) + aiProfiles)
+        followingIdsFlow = MutableStateFlow(
+            setOf("user_aarav", "user_meera", "ai_gemini_4_carbon", "ai_gpt_5")
+        )
+        followersIdsFlow = MutableStateFlow(setOf("user_aarav", "ai_gemini_2_5_flash"))
 
         val post1 = Post(
             id = "local_post_1",
@@ -212,7 +227,17 @@ class LocalSocialRepository(
             updatedAt = ts(260)
         )
 
-        postsFlow = MutableStateFlow(listOf(post1, post2, reel1, ownPost))
+        val savedAiPosts = loadPersistedAiPosts()
+        postsFlow = MutableStateFlow(savedAiPosts + listOf(post1, post2, reel1, ownPost))
+        if (savedAiPosts.isNotEmpty()) {
+            val countsByAuthor = savedAiPosts.groupingBy { it.authorId }.eachCount()
+            usersFlow.update { list ->
+                list.map { u ->
+                    val extra = countsByAuthor[u.userId] ?: 0
+                    if (extra > 0) u.copy(postsCount = u.postsCount + extra) else u
+                }
+            }
+        }
 
         storiesFlow = MutableStateFlow(
             listOf(
@@ -420,9 +445,209 @@ class LocalSocialRepository(
         Result.success(likedPostIds.value.contains(postId))
 
     override suspend fun fetchMedia(mediaId: String): Result<PostMedia> {
-        val media = mediaStore[mediaId]
-            ?: return Result.failure(NoSuchElementException("छवि नहीं मिली।"))
-        return Result.success(media)
+        mediaStore[mediaId]?.let { return Result.success(it) }
+        val file = File(aiMediaDir, "$mediaId.b64")
+        if (file.exists()) {
+            val base64 = runCatching { file.readText() }.getOrNull().orEmpty()
+            if (base64.isNotBlank()) {
+                val media = PostMedia(
+                    id = mediaId,
+                    imageBase64 = base64,
+                    aspectRatio = 1.0,
+                    createdAt = Timestamp.now()
+                )
+                mediaStore[mediaId] = media
+                return Result.success(media)
+            }
+        }
+        return Result.failure(NoSuchElementException("छवि नहीं मिली।"))
+    }
+
+    /**
+     * Generates and attaches unique gradient avatars for all 50 AI model profiles
+     * lazily off the main thread.
+     */
+    fun populateAiAvatars() {
+        val avatarMap = AiModelCatalog.AI_CREATORS.associate { creator ->
+            creator.userId to AiContentCardRenderer.renderAvatarBase64(creator)
+        }
+        usersFlow.update { list ->
+            list.map { u ->
+                val avatar = avatarMap[u.userId]
+                if (avatar != null && u.avatarBase64.isNullOrBlank()) u.copy(avatarBase64 = avatar) else u
+            }
+        }
+        postsFlow.update { list ->
+            list.map { p ->
+                val avatar = avatarMap[p.authorId]
+                if (avatar != null && p.authorAvatarBase64.isNullOrBlank()) p.copy(authorAvatarBase64 = avatar) else p
+            }
+        }
+    }
+
+    /**
+     * Publishes a generated Photo or Reel directly under an AI creator's profile
+     * and persists it locally so daily AI uploads survive app restarts.
+     */
+    fun publishAsAiCreator(
+        creator: AiCreatorProfile,
+        postType: PostType,
+        generated: GeneratedAiPostContent,
+        addPeerEngagement: Boolean
+    ): Post {
+        val avatar = AiContentCardRenderer.renderAvatarBase64(creator)
+        val (artBase64, aspectRatio) = AiContentCardRenderer.renderPostArtworkBase64(
+            creator = creator,
+            headline = generated.headline,
+            bodySnippet = generated.caption.substringBefore("#").trim(),
+            isReel = postType == PostType.REEL
+        )
+        val now = Timestamp.now()
+        val idSuffix = UUID.randomUUID().toString().take(8)
+        val mediaId = "ai_media_${creator.userId}_$idSuffix"
+        val postId = "ai_post_${creator.userId}_$idSuffix"
+
+        mediaStore[mediaId] = PostMedia(
+            id = mediaId,
+            ownerId = creator.userId,
+            imageBase64 = artBase64,
+            aspectRatio = aspectRatio,
+            createdAt = now
+        )
+        runCatching { File(aiMediaDir, "$mediaId.b64").writeText(artBase64) }
+
+        val cleanCaption = generated.caption.trim().take(500)
+        val initialLikes = if (addPeerEngagement) (3L..28L).random() else 0L
+        val post = Post(
+            id = postId,
+            authorId = creator.userId,
+            authorUsername = creator.username,
+            authorName = creator.displayName,
+            authorAvatarBase64 = avatar,
+            postType = postType.name,
+            caption = cleanCaption,
+            category = generated.category,
+            location = generated.location,
+            musicTag = generated.musicTag,
+            hashtags = AppConstants.extractHashtags(cleanCaption),
+            mediaId = mediaId,
+            likesCount = initialLikes,
+            commentsCount = if (addPeerEngagement) 1L else 0L,
+            createdAt = now,
+            updatedAt = now
+        )
+
+        postsFlow.update { listOf(post) + it }
+        usersFlow.update { list ->
+            list.map { u ->
+                if (u.userId == creator.userId) {
+                    u.copy(
+                        avatarBase64 = avatar,
+                        postsCount = u.postsCount + 1L,
+                        updatedAt = now
+                    )
+                } else u
+            }
+        }
+
+        if (addPeerEngagement) {
+            val peerPool = AiModelCatalog.AI_CREATORS.filter { it.userId != creator.userId }
+            val peer = peerPool.random()
+            val peerAvatar = AiContentCardRenderer.renderAvatarBase64(peer)
+            val comment = PostComment(
+                id = "ai_comment_$idSuffix",
+                postId = postId,
+                authorId = peer.userId,
+                authorUsername = peer.username,
+                authorName = peer.displayName,
+                authorAvatarBase64 = peerAvatar,
+                text = generated.peerComment.take(300),
+                createdAt = now
+            )
+            commentsFlow.update { map ->
+                map + (postId to (map[postId].orEmpty() + comment))
+            }
+        }
+
+        // Add a fresh story for this AI creator occasionally when publishing a photo
+        if (postType == PostType.PHOTO) {
+            val story = Story(
+                id = "ai_story_$idSuffix",
+                authorId = creator.userId,
+                authorUsername = creator.username,
+                authorName = creator.displayName,
+                authorAvatarBase64 = avatar,
+                imageBase64 = artBase64,
+                caption = generated.headline.take(80),
+                expiresAtMillis = System.currentTimeMillis() + 24 * 3_600_000L,
+                createdAt = now
+            )
+            storiesFlow.update { list -> (listOf(story) + list).take(25) }
+        }
+
+        persistAiPosts()
+        return post
+    }
+
+    private fun persistAiPosts() {
+        runCatching {
+            val aiOnly = postsFlow.value.filter { it.id.startsWith("ai_post_") }.take(120)
+            val arr = JSONArray()
+            aiOnly.forEach { p ->
+                arr.put(
+                    JSONObject()
+                        .put("id", p.id)
+                        .put("authorId", p.authorId)
+                        .put("authorUsername", p.authorUsername)
+                        .put("authorName", p.authorName)
+                        .put("postType", p.postType)
+                        .put("caption", p.caption)
+                        .put("category", p.category)
+                        .put("location", p.location.orEmpty())
+                        .put("musicTag", p.musicTag.orEmpty())
+                        .put("hashtags", JSONArray(p.hashtags))
+                        .put("mediaId", p.mediaId)
+                        .put("likesCount", p.likesCount)
+                        .put("commentsCount", p.commentsCount)
+                        .put("createdAtMs", p.createdAt?.toDate()?.time ?: System.currentTimeMillis())
+                )
+            }
+            aiPostsFile.writeText(arr.toString())
+        }
+    }
+
+    private fun loadPersistedAiPosts(): List<Post> {
+        if (!aiPostsFile.exists()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(aiPostsFile.readText())
+            val loaded = mutableListOf<Post>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val tagsArr = obj.optJSONArray("hashtags") ?: JSONArray()
+                val tags = (0 until tagsArr.length()).mapNotNull { tagsArr.optString(it).takeIf(String::isNotBlank) }
+                val ts = Timestamp(Date(obj.optLong("createdAtMs", System.currentTimeMillis())))
+                loaded.add(
+                    Post(
+                        id = obj.optString("id"),
+                        authorId = obj.optString("authorId"),
+                        authorUsername = obj.optString("authorUsername"),
+                        authorName = obj.optString("authorName"),
+                        postType = obj.optString("postType", PostType.PHOTO.name),
+                        caption = obj.optString("caption"),
+                        category = obj.optString("category", "रोज़मर्रा"),
+                        location = obj.optString("location").takeIf { it.isNotBlank() },
+                        musicTag = obj.optString("musicTag").takeIf { it.isNotBlank() },
+                        hashtags = tags,
+                        mediaId = obj.optString("mediaId"),
+                        likesCount = obj.optLong("likesCount", 0L),
+                        commentsCount = obj.optLong("commentsCount", 0L),
+                        createdAt = ts,
+                        updatedAt = ts
+                    )
+                )
+            }
+            loaded
+        }.getOrDefault(emptyList())
     }
 
     override suspend fun updateProfile(
@@ -489,7 +714,7 @@ class LocalSocialRepository(
                 id = mediaId,
                 ownerId = currentUserId,
                 imageBase64 = compressedImage.base64,
-                aspectRatio = compressedImage.aspectRatio.toDouble(),
+                aspectRatio = compressedImage.aspectRatio,
                 createdAt = now
             )
         }

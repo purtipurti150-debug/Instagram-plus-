@@ -53,9 +53,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.ai.AiAutonomousManager
+import com.example.ai.AiPreferences
+import com.example.ai.AiSettings
 import com.example.auth.performSignOut
 import com.example.data.LocalSocialRepository
 import com.example.data.Post
+import com.example.data.PostType
 import com.example.data.ReportTargetType
 import com.example.data.SocialRepository
 import com.example.data.Story
@@ -69,6 +73,7 @@ import com.example.ui.components.EditProfileSheet
 import com.example.ui.components.PostDetailDialog
 import com.example.ui.components.ReportDialog
 import com.example.ui.components.StoryViewerDialog
+import com.example.ui.screens.AiStudioScreen
 import com.example.ui.screens.CreateMode
 import com.example.ui.screens.CreateScreen
 import com.example.ui.screens.ExploreScreen
@@ -77,6 +82,9 @@ import com.example.ui.screens.MessagesScreen
 import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.ReelsScreen
 import com.example.ui.viewmodel.SocialViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class AppTab(
     val label: String,
@@ -104,15 +112,19 @@ fun MainAppShell(
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
+    val localRepo = remember(currentUserId, isLocalMode) {
+        if (isLocalMode) LocalSocialRepository(context.applicationContext, currentUserId) else null
+    }
+    val aiPreferences = remember(context) { AiPreferences(context.applicationContext) }
+    val aiManager = remember(aiPreferences) { AiAutonomousManager(aiPreferences) }
+    val aiSettings by aiPreferences.settingsFlow.collectAsStateWithLifecycle(initialValue = AiSettings())
+    val aiRunStatus by aiManager.status.collectAsStateWithLifecycle()
+
     val viewModel: SocialViewModel = viewModel(
         key = "${currentUserId}_$isLocalMode",
         factory = viewModelFactory {
             initializer {
-                val repo = if (isLocalMode) {
-                    LocalSocialRepository(context.applicationContext, currentUserId)
-                } else {
-                    SocialRepository(context.applicationContext)
-                }
+                val repo = localRepo ?: SocialRepository(context.applicationContext)
                 SocialViewModel(
                     currentUserId = currentUserId,
                     repository = repo,
@@ -150,6 +162,18 @@ fun MainAppShell(
         }
     }
 
+    LaunchedEffect(localRepo) {
+        if (localRepo != null) {
+            withContext(Dispatchers.Default) {
+                localRepo.populateAiAvatars()
+            }
+            val added = aiManager.maybeRunDailyAutoPosts(localRepo)
+            if (added > 0) {
+                snackbarHostState.showSnackbar("$added नई AI पोस्ट/रील अपने-आप अपलोड हुईं ✨")
+            }
+        }
+    }
+
     var currentTab by remember { mutableStateOf(AppTab.HOME) }
     var createInitialMode by remember { mutableStateOf(CreateMode.PHOTO) }
     var viewingProfileUserId by remember { mutableStateOf<String?>(null) }
@@ -160,6 +184,7 @@ fun MainAppShell(
     var showEditProfile by remember { mutableStateOf(false) }
     var showActivitySheet by remember { mutableStateOf(false) }
     var showMessages by remember { mutableStateOf(false) }
+    var showAiStudio by remember { mutableStateOf(false) }
     var initialChatUserId by remember { mutableStateOf<String?>(null) }
     var storyViewerData by remember { mutableStateOf<Pair<List<Story>, Int>?>(null) }
 
@@ -174,25 +199,27 @@ fun MainAppShell(
 
     val openUserProfile: (String) -> Unit = { uid ->
         showMessages = false
+        showAiStudio = false
         viewingProfileUserId = if (uid == currentUserId) null else uid
         currentTab = AppTab.PROFILE
     }
 
     val openMessagesWith: (String?) -> Unit = { uid ->
+        showAiStudio = false
         initialChatUserId = uid
         showMessages = true
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useRail = maxWidth >= 600.dp
-        val isReelsTab = currentTab == AppTab.REELS
+        val isReelsTab = currentTab == AppTab.REELS && !showMessages && !showAiStudio
 
         Scaffold(
             snackbarHost = { SnackbarHost(snackbarHostState) },
             containerColor = if (isReelsTab) Color.Black else MaterialTheme.colorScheme.background,
             contentWindowInsets = if (isReelsTab) WindowInsets(0, 0, 0, 0) else WindowInsets.safeDrawing,
             bottomBar = {
-                if (!useRail && !showMessages) {
+                if (!useRail && !showMessages && !showAiStudio) {
                     NavigationBar(
                         containerColor = if (isReelsTab) Color(0xFF0E0E12) else MaterialTheme.colorScheme.background,
                         tonalElevation = 0.dp
@@ -203,6 +230,7 @@ fun MainAppShell(
                                 selected = selected,
                                 onClick = {
                                     showMessages = false
+                                    showAiStudio = false
                                     if (tab == AppTab.PROFILE) viewingProfileUserId = null
                                     if (tab == AppTab.CREATE) createInitialMode = CreateMode.PHOTO
                                     currentTab = tab
@@ -246,16 +274,17 @@ fun MainAppShell(
                         AppTab.entries.forEach { tab ->
                             val selected = currentTab == tab
                             NavigationRailItem(
-                                selected = selected && !showMessages,
+                                selected = selected && !showMessages && !showAiStudio,
                                 onClick = {
                                     showMessages = false
+                                    showAiStudio = false
                                     if (tab == AppTab.PROFILE) viewingProfileUserId = null
                                     if (tab == AppTab.CREATE) createInitialMode = CreateMode.PHOTO
                                     currentTab = tab
                                 },
                                 icon = {
                                     Icon(
-                                        imageVector = if (selected && !showMessages) tab.selectedIcon else tab.unselectedIcon,
+                                        imageVector = if (selected && !showMessages && !showAiStudio) tab.selectedIcon else tab.unselectedIcon,
                                         contentDescription = tab.label
                                     )
                                 },
@@ -273,7 +302,7 @@ fun MainAppShell(
                         .background(if (isReelsTab) Color.Black else MaterialTheme.colorScheme.background),
                     contentAlignment = Alignment.TopCenter
                 ) {
-                    val contentWidthModifier = if (currentTab == AppTab.REELS && !showMessages) {
+                    val contentWidthModifier = if (currentTab == AppTab.REELS && !showMessages && !showAiStudio) {
                         Modifier.fillMaxSize()
                     } else {
                         Modifier
@@ -281,7 +310,72 @@ fun MainAppShell(
                             .widthIn(max = 640.dp)
                     }
 
-                    if (showMessages) {
+                    if (showAiStudio) {
+                        AiStudioScreen(
+                            settings = aiSettings,
+                            runStatus = aiRunStatus,
+                            users = users,
+                            onBack = { showAiStudio = false },
+                            onSaveApiKey = { key ->
+                                scope.launch {
+                                    aiPreferences.setApiKey(key)
+                                    snackbarHostState.showSnackbar("Gemini API Key सेव हो गई!")
+                                }
+                            },
+                            onTestConnection = { key ->
+                                scope.launch {
+                                    aiManager.testConnection(key, aiSettings.selectedGeminiModel)
+                                }
+                            },
+                            onRefreshModels = { key ->
+                                scope.launch {
+                                    aiManager.refreshModelsFromApi(key)
+                                }
+                            },
+                            onSelectGeminiModel = { modelId ->
+                                scope.launch {
+                                    aiPreferences.setSelectedModel(modelId)
+                                    snackbarHostState.showSnackbar("मॉडल चुना गया: $modelId")
+                                }
+                            },
+                            onToggleAutoDaily = { enabled ->
+                                scope.launch { aiPreferences.setAutoDailyEnabled(enabled) }
+                            },
+                            onChangeDailyBatchSize = { count ->
+                                scope.launch { aiPreferences.setDailyBatchSize(count) }
+                            },
+                            onToggleAutoEngagement = { enabled ->
+                                scope.launch { aiPreferences.setAutoEngagementEnabled(enabled) }
+                            },
+                            onRunBatchNow = { count ->
+                                scope.launch {
+                                    if (localRepo != null) {
+                                        val added = aiManager.runBatch(localRepo, count)
+                                        if (added > 0) {
+                                            snackbarHostState.showSnackbar("$added नई AI पोस्ट/रील अपलोड हुईं ✨")
+                                        }
+                                    } else {
+                                        snackbarHostState.showSnackbar("ऑटो-पोस्टिंग अभी लोकल मोड में उपलब्ध है।")
+                                    }
+                                }
+                            },
+                            onGenerateForCreator = { creator, postType ->
+                                scope.launch {
+                                    if (localRepo != null) {
+                                        aiManager.generateSingle(localRepo, creator, postType)
+                                            .onSuccess { msg -> snackbarHostState.showSnackbar(msg) }
+                                            .onFailure { err ->
+                                                snackbarHostState.showSnackbar(err.localizedMessage ?: "पोस्ट नहीं बन सकी।")
+                                            }
+                                    } else {
+                                        snackbarHostState.showSnackbar("ऑटो-पोस्टिंग अभी लोकल मोड में उपलब्ध है।")
+                                    }
+                                }
+                            },
+                            onOpenCreatorProfile = openUserProfile,
+                            modifier = contentWidthModifier
+                        )
+                    } else if (showMessages) {
                         MessagesScreen(
                             currentUserId = currentUserId,
                             users = users,
@@ -345,6 +439,7 @@ fun MainAppShell(
                                     reportTarget = Triple(ReportTargetType.POST, it.id, "पोस्ट रिपोर्ट करें")
                                 },
                                 onBlockUser = { uid -> viewModel.toggleBlock(uid) },
+                                onOpenAiStudio = { showAiStudio = true },
                                 modifier = contentWidthModifier
                             )
 
@@ -475,6 +570,7 @@ fun MainAppShell(
                                             )
                                         }
                                     },
+                                    onOpenAiStudio = { showAiStudio = true },
                                     modifier = contentWidthModifier
                                 )
                             }
